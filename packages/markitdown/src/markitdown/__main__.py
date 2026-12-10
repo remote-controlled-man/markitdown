@@ -4,13 +4,16 @@
 import argparse
 import os
 import sys
+import stat
 import codecs
 import io
 from typing import Any, BinaryIO, Dict
 from textwrap import dedent
 from importlib.metadata import entry_points
+from urllib.parse import urlparse
 from .__about__ import __version__
 from ._markitdown import MarkItDown, StreamInfo, DocumentConverterResult
+from ._uri_utils import file_uri_to_path
 
 
 class _StdinReader(io.RawIOBase):
@@ -25,6 +28,30 @@ class _StdinReader(io.RawIOBase):
 
     def read(self, size: int = -1) -> bytes:
         return self.stream.read(size)
+
+
+def _output_overwrites_input(filename: str | None, output: str) -> bool:
+    """Check file identity, including aliases and file-backed stdin."""
+    if filename is not None:
+        source = filename.strip()
+        scheme = urlparse(source).scheme.lower()
+        if scheme == "file":
+            netloc, filename = file_uri_to_path(source)
+            if netloc not in (None, "localhost"):
+                return False
+        elif scheme in ("http", "https", "data"):
+            return False
+
+    try:
+        input_stat = (
+            os.fstat(sys.stdin.fileno()) if filename is None else os.stat(filename)
+        )
+        return stat.S_ISREG(input_stat.st_mode) and os.path.samestat(
+            input_stat, os.stat(output)
+        )
+    except OSError:
+        # A new output has no file identity yet. Let normal I/O report errors.
+        return False
 
 
 def main():
@@ -242,6 +269,11 @@ def main():
                 "\nUse the -p (or --use-plugins) option to enable 3rd-party plugins.\n"
             )
         sys.exit(0)
+
+    if args.output and _output_overwrites_input(args.filename, args.output):
+        parser.error(
+            "Output file is the same as the input file. Choose a different --output path."
+        )
 
     if args.use_docintel:
         if args.endpoint is None:

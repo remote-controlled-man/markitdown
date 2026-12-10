@@ -63,6 +63,75 @@ def test_invalid_flag() -> None:
     assert "SYNTAX" in result.stderr, "Expected 'SYNTAX' to appear in STDERR"
 
 
+@pytest.mark.parametrize(
+    "source_kind",
+    [
+        "path",
+        "uri",
+        "stdin",
+        "hardlink",
+        pytest.param(
+            "symlink",
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="Creating symlinks can require privileges"
+            ),
+        ),
+    ],
+)
+def test_cli_rejects_output_pointing_to_input(tmp_path, source_kind) -> None:
+    source = tmp_path / "sale prices.csv"
+    original = b"Item,Price\nNotebook,4\n"
+    source.write_bytes(original)
+    output = source.name
+    inputs = [str(source)]
+    if source_kind == "uri":
+        inputs = [source.as_uri().replace("file://", "file://localhost", 1)]
+    elif source_kind == "stdin":
+        inputs = ["-x", "csv"]
+    elif source_kind == "hardlink":
+        output = "alias.md"
+        os.link(source, tmp_path / output)
+    elif source_kind == "symlink":
+        output = "alias.md"
+        (tmp_path / output).symlink_to(source)
+
+    with source.open("rb") as stream:
+        result = subprocess.run(
+            [sys.executable, "-m", "markitdown", *inputs, "-o", output],
+            cwd=tmp_path,
+            stdin=stream if source_kind == "stdin" else subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+
+    assert source.read_bytes() == original
+    assert result.returncode != 0
+    assert "Output file is the same as the input file" in result.stderr
+    assert not result.stdout
+
+
+@pytest.mark.parametrize("use_stdin", [False, True])
+def test_cli_writes_to_distinct_output(tmp_path, use_stdin) -> None:
+    source = tmp_path / "prices.csv"
+    original = b"Item,Price\nNotebook,4\n"
+    source.write_bytes(original)
+    output = tmp_path / "prices.md"
+    output.write_text("Old output", encoding="utf-8")
+
+    inputs = ["-x", "csv"] if use_stdin else [str(source)]
+    result = subprocess.run(
+        [sys.executable, "-m", "markitdown", *inputs, "-o", str(output)],
+        input=original if use_stdin else None,
+        capture_output=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert source.read_bytes() == original
+    assert output.read_text(encoding="utf-8") == (
+        "| Item | Price |\n| --- | --- |\n| Notebook | 4 |"
+    )
+
+
 def test_windows_pipe_input_is_buffered_before_conversion(monkeypatch, capsys) -> None:
     class WindowsPipe(io.BytesIO):
         def read(self, size: int = -1) -> bytes:
